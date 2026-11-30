@@ -49,7 +49,9 @@ let ordered: Song[] = []
 const fetched = new Map<string, Promise<string>>()
 
 function sound(song: Song, onProgress?: (done: number) => void): Promise<string> {
-  let url = fetched.get(song.id)
+  // By version too, so a song changed on the computer (trimmed, say) isn't played from the old copy.
+  const key = `${song.id}:${song.modified}:${song.size}`
+  let url = fetched.get(key)
   if (!url) {
     url = (async () => {
       // A downloaded song always plays from this phone, signed in to Google or not.
@@ -57,8 +59,8 @@ function sound(song: Song, onProgress?: (done: number) => void): Promise<string>
       const blob = saved ?? (await download(song.id, onProgress))
       return URL.createObjectURL(blob)
     })()
-    url.catch(() => fetched.delete(song.id))
-    fetched.set(song.id, url)
+    url.catch(() => fetched.delete(key))
+    fetched.set(key, url)
     // Keep only a few in memory.
     while (fetched.size > 4) {
       const [oldest, gone] = fetched.entries().next().value as [string, Promise<string>]

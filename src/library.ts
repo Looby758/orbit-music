@@ -193,6 +193,7 @@ async function readLibrary(): Promise<void> {
     lastRead = Date.now()
     await db.put('kv', 'songs', songs)
     await keepMovedDownloads(old, songs)
+    await refreshChangedDownloads(songs)
     if (useLibrary.getState().keepAll) downloadSongs(songs)
   } catch (err) {
     set({ scan: null })
@@ -331,27 +332,93 @@ let downloadQueue: Promise<void> = Promise.resolve()
  * folder are removed.
  */
 async function keepMovedDownloads(old: Map<string, Song>, songs: Song[]): Promise<void> {
-  const { move, remove } = movedDownloads(old, songs, useLibrary.getState().downloaded)
+  const { move, remove, replace } = movedDownloads(old, songs, useLibrary.getState().downloaded)
   for (const [from, to] of move) await moveDownload(from, to).catch(() => removeDownload(from))
   for (const id of remove) await removeDownload(id)
+  // The song was changed on the computer (trimmed, say) and came back as a new file: the old
+  // download goes, and the new one is fetched in its place.
+  const byId = new Map(songs.map((s) => [s.id, s]))
+  for (const [from] of replace) await removeDownload(from)
+  downloadSongs(replace.map(([, to]) => byId.get(to)).filter((s): s is Song => !!s))
 }
 
-/** Which downloads moved to a new id (same path, same size), and which songs are gone for good. */
-export function movedDownloads(old: Map<string, Song>, songs: Song[], downloaded: Set<string>): { move: [string, string][]; remove: string[] } {
+/**
+ * Which downloads moved to a new id (same path, same size), which were replaced by a changed file at
+ * the same path (a different size: trimmed on the computer, say), and which songs are gone for good.
+ */
+export function movedDownloads(old: Map<string, Song>, songs: Song[], downloaded: Set<string>): { move: [string, string][]; remove: string[]; replace: [string, string][] } {
   const present = new Set(songs.map((s) => s.id))
   const byPath = new Map(songs.filter((s) => !downloaded.has(s.id)).map((s) => [s.path.toLowerCase(), s]))
   const move: [string, string][] = []
   const remove: string[] = []
+  const replace: [string, string][] = []
   for (const id of downloaded) {
     if (present.has(id)) continue
     const was = old.get(id)
     const now = was && byPath.get(was.path.toLowerCase())
-    if (was && now && (!was.size || !now.size || was.size === now.size)) {
+    if (was && now) {
       byPath.delete(was.path.toLowerCase())
-      move.push([id, now.id])
+      if (!was.size || !now.size || was.size === now.size) move.push([id, now.id])
+      else replace.push([id, now.id])
     } else remove.push(id)
   }
-  return { move, remove }
+  return { move, remove, replace }
+}
+
+// Which version of each song's file was downloaded (Drive's size and modifiedTime then), so a song
+// changed on the computer (trimmed, say) is downloaded again instead of playing the old copy.
+
+export interface DownloadVersion {
+  size: number
+  modified: string
+}
+
+let versions: Record<string, DownloadVersion> | null = null
+
+async function downloadVersions(): Promise<Record<string, DownloadVersion>> {
+  versions ??= (await db.get<Record<string, DownloadVersion>>('kv', 'downloadVersions')) ?? {}
+  return versions
+}
+
+async function setDownloadVersion(id: string, v: DownloadVersion | null): Promise<void> {
+  const all = { ...(await downloadVersions()) }
+  if (v) all[id] = v
+  else delete all[id]
+  versions = all
+  await db.put('kv', 'downloadVersions', all)
+}
+
+/**
+ * Downloaded songs whose file in Drive has changed since. `blobSize` gives a download's size, for
+ * downloads made before versions were kept: a different size from Drive's means it changed.
+ */
+export async function changedDownloads(songs: Song[], downloaded: Set<string>, kept: Record<string, DownloadVersion>, blobSize: (id: string) => Promise<number | undefined>): Promise<{ changed: Song[]; same: Song[] }> {
+  const changed: Song[] = []
+  const same: Song[] = []
+  for (const s of songs) {
+    if (!downloaded.has(s.id) || !s.size) continue
+    const v = kept[s.id]
+    if (v) {
+      if (v.size !== s.size || (!!v.modified && !!s.modified && v.modified !== s.modified)) changed.push(s)
+    } else {
+      const size = await blobSize(s.id)
+      if (size === undefined) continue
+      if (size !== s.size) changed.push(s)
+      else same.push(s)
+    }
+  }
+  return { changed, same }
+}
+
+/** Downloads again any downloaded song that changed in Drive (the old copy plays until the new one is in). */
+async function refreshChangedDownloads(songs: Song[]): Promise<void> {
+  const { changed, same } = await changedDownloads(songs, useLibrary.getState().downloaded, await downloadVersions(), async (id) => (await db.get<Blob>('songs', id))?.size)
+  // Downloads from before versions were kept, that match Drive: note them, so they aren't checked again.
+  if (same.length) {
+    versions = { ...(await downloadVersions()), ...Object.fromEntries(same.map((s) => [s.id, { size: s.size, modified: s.modified }])) }
+    await db.put('kv', 'downloadVersions', versions)
+  }
+  downloadSongs(changed, true)
 }
 
 async function moveDownload(from: string, to: string): Promise<void> {
@@ -359,6 +426,9 @@ async function moveDownload(from: string, to: string): Promise<void> {
   if (!blob) return removeDownload(from)
   await db.put('songs', to, blob)
   await db.del('songs', from)
+  const v = (await downloadVersions())[from]
+  await setDownloadVersion(from, null)
+  if (v) await setDownloadVersion(to, v)
   const downloaded = new Set(useLibrary.getState().downloaded)
   downloaded.delete(from)
   downloaded.add(to)
@@ -376,11 +446,11 @@ async function resumeDownloads(): Promise<void> {
   downloadSongs(useLibrary.getState().songs.filter((s) => ids.has(s.id)))
 }
 
-/** Downloads songs to this phone, one at a time. */
-export function downloadSongs(songs: Song[]): void {
+/** Downloads songs to this phone, one at a time (`again`: ones already downloaded too, as they've changed). */
+export function downloadSongs(songs: Song[], again = false): void {
   db.keepStorage()
   const { downloaded, downloading } = useLibrary.getState()
-  const todo = songs.filter((s) => !downloaded.has(s.id) && !(s.id in downloading))
+  const todo = songs.filter((s) => (again || !downloaded.has(s.id)) && !(s.id in downloading))
   if (!todo.length) return
   set({ downloading: { ...downloading, ...Object.fromEntries(todo.map((s) => [s.id, 0])) } })
   void saveWanted()
@@ -390,6 +460,7 @@ export function downloadSongs(songs: Song[]): void {
       try {
         const blob = await download(song.id, (done) => set({ downloading: { ...useLibrary.getState().downloading, [song.id]: done } }))
         await db.put('songs', song.id, blob)
+        await setDownloadVersion(song.id, { size: song.size || blob.size, modified: song.modified })
         set({ downloaded: new Set([...useLibrary.getState().downloaded, song.id]) })
       } catch (err) {
         report(err)
@@ -415,6 +486,7 @@ export async function setKeepAll(on: boolean): Promise<void> {
 
 export async function removeDownload(id: string): Promise<void> {
   await db.del('songs', id)
+  await setDownloadVersion(id, null)
   const downloaded = new Set(useLibrary.getState().downloaded)
   downloaded.delete(id)
   const { [id]: _, ...downloading } = useLibrary.getState().downloading
@@ -442,7 +514,8 @@ export const downloadedBlob = (id: string): Promise<Blob | undefined> => db.get<
 
 /** Leaves the folder: forgets the song list (downloads too). */
 export async function forgetFolder(): Promise<void> {
-  await Promise.all(['folder', 'songs', 'data', 'dataFile', 'pending', 'downloadsLeft'].map((k) => db.del('kv', k)))
+  await Promise.all(['folder', 'songs', 'data', 'dataFile', 'pending', 'downloadsLeft', 'downloadVersions'].map((k) => db.del('kv', k)))
+  versions = null
   await db.clear('songs')
   set({ folder: null, songs: [], data: emptyMusicData(), dataFile: null, pending: [], downloaded: new Set(), downloading: {} })
 }
