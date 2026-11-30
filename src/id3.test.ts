@@ -42,4 +42,17 @@ describe('readTags', () => {
   it('gives nothing for a file without a tag', () => {
     expect(readTags(new Uint8Array(100), 100)).toEqual({})
   })
+  it('takes the length from the frame count over an out-of-date length tag', () => {
+    // An MPEG-1 layer III frame (128 kbit/s, 44.1 kHz, stereo) with an Info header saying 1000 frames.
+    const frame = new Uint8Array(417)
+    frame.set([0xff, 0xfb, 0x90, 0x00])
+    frame.set([...'Info'].map((c) => c.charCodeAt(0)), 4 + 32)
+    frame.set([0, 0, 0, 1, 0, 0, 0x03, 0xe8], 4 + 32 + 4)
+    const head = tag([['TLEN', latin('240000')]])
+    const file = new Uint8Array(head.length + frame.length)
+    file.set(head)
+    file.set(frame, head.length)
+    expect(readTags(file, 5_000_000).durationMs).toBe(Math.round((1000 * 1152 * 1000) / 44100))
+    expect(readTags(head, 5_000_000).durationMs).toBe(240000)
+  })
 })

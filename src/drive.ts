@@ -149,13 +149,13 @@ export async function scanFolder(rootId: string, onProgress?: (found: number) =>
 
 /** The first bytes of a file (for a song's details). */
 export async function readStart(id: string, bytes: number): Promise<Uint8Array> {
-  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=0-${bytes - 1}` } })
+  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=0-${bytes - 1}` }, cache: 'no-store' })
   return new Uint8Array(await res.arrayBuffer())
 }
 
 /** A whole file, with how far along it is (0 to 1). */
 export async function download(id: string, onProgress?: (done: number) => void, signal?: AbortSignal): Promise<Blob> {
-  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { signal })
+  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { signal, cache: 'no-store' })
   const total = Number(res.headers.get('Content-Length')) || 0
   if (!res.body || !onProgress || !total) return res.blob()
   const reader = res.body.getReader()

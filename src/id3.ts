@@ -127,8 +127,11 @@ const BITRATES: Record<string, number[]> = {
 }
 const RATES: Record<string, number[]> = { '1': [44100, 48000, 32000], '2': [22050, 24000, 16000], '2.5': [11025, 12000, 8000] }
 
-/** The length from the first MP3 frame: its Xing/Info frame count, or else its bit rate and the file's size. */
-function mp3Duration(b: Uint8Array, from: number, fileSize: number): number | undefined {
+/**
+ * The length from the first MP3 frame: its Xing/Info frame count (`exact`), or else its bit rate and
+ * the file's size.
+ */
+function mp3Duration(b: Uint8Array, from: number, fileSize: number): { ms: number; exact: boolean } | undefined {
   for (let i = from; i + 4 < Math.min(b.length, from + 8192); i++) {
     if (b[i] !== 0xff || (b[i + 1] & 0xe0) !== 0xe0) continue
     const v = (b[i + 1] >> 3) & 3
@@ -145,14 +148,14 @@ function mp3Duration(b: Uint8Array, from: number, fileSize: number): number | un
     const tag = String.fromCharCode(...b.subarray(x, x + 4))
     if ((tag === 'Xing' || tag === 'Info') && b[x + 7] & 1) {
       const frames = int32(b, x + 8)
-      if (frames) return Math.round((frames * samples * 1000) / rate)
+      if (frames) return { ms: Math.round((frames * samples * 1000) / rate), exact: true }
     }
     const vbri = i + 4 + 32
     if (String.fromCharCode(...b.subarray(vbri, vbri + 4)) === 'VBRI') {
       const frames = int32(b, vbri + 14)
-      if (frames) return Math.round((frames * samples * 1000) / rate)
+      if (frames) return { ms: Math.round((frames * samples * 1000) / rate), exact: true }
     }
-    return Math.round(((fileSize - i) * 8) / kbps)
+    return { ms: Math.round(((fileSize - i) * 8) / kbps), exact: false }
   }
   return undefined
 }
@@ -168,7 +171,11 @@ export function readTags(b: Uint8Array, fileSize: number): SongTags {
       // A broken tag: use what was read.
     }
   }
-  out.durationMs ||= mp3Duration(b, audioAt, fileSize)
+  // The frame count is the real length. A length tag (TLEN) can be out of date: a song trimmed on the
+  // computer keeps the one it had before, so it's only used when there's no frame count.
+  const frames = mp3Duration(b, audioAt, fileSize)
+  if (frames?.exact) out.durationMs = frames.ms
+  else out.durationMs ||= frames?.ms
   for (const k of ['title', 'artist', 'album', 'year', 'genre'] as const) if (!out[k]) delete out[k]
   return out
 }
