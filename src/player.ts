@@ -226,6 +226,7 @@ function newDeck(): HTMLAudioElement {
   el.preload = 'auto'
   el.addEventListener('play', () => el === audio && set({ playing: true }))
   el.addEventListener('pause', () => el === audio && set({ playing: false }))
+  el.addEventListener('playing', () => setLockScreenButtons())
   el.addEventListener('loadedmetadata', () => {
     if (el !== audio) return
     const song = currentSong()
@@ -444,8 +445,14 @@ async function updateMediaSession(song: Song): Promise<void> {
   })
 }
 
-if ('mediaSession' in navigator) {
-  const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+/**
+ * The lock screen buttons. An iPhone ignores these when they're set before the song is "Now
+ * Playing" there, and then shows 10-second jump buttons instead of previous / next song. So they're
+ * set again every time a song starts playing (it costs nothing), as well as when the app opens.
+ */
+function setLockScreenButtons(): void {
+  if (!('mediaSession' in navigator)) return
+  const handlers: [MediaSessionAction, MediaSessionActionHandler | null][] = [
     ['play', () => void audio.play()],
     ['pause', () => {
       endCrossfade()
@@ -453,7 +460,10 @@ if ('mediaSession' in navigator) {
     }],
     ['nexttrack', () => next()],
     ['previoustrack', () => previous()],
-    ['seekto', (d) => d.seekTime !== undefined && seek(d.seekTime)]
+    ['seekto', (d) => d.seekTime !== undefined && seek(d.seekTime)],
+    // No 10-second jump buttons: when they're set, the iPhone shows them in place of previous / next.
+    ['seekbackward', null],
+    ['seekforward', null]
   ]
   for (const [action, fn] of handlers) {
     try {
@@ -462,15 +472,16 @@ if ('mediaSession' in navigator) {
       // This phone doesn't have that button.
     }
   }
-  // No 10-second jump buttons: when they're set, the iPhone lock screen shows them in place of
-  // previous / next song, so leave them off and the lock screen skips whole songs instead.
-  for (const action of ['seekbackward', 'seekforward'] as MediaSessionAction[]) {
-    try {
-      navigator.mediaSession.setActionHandler(action, null)
-    } catch {
-      // This phone doesn't have that button.
-    }
-  }
+}
+
+setLockScreenButtons()
+
+// Tell the phone this is music (newer iPhones), so it treats it like a music app.
+try {
+  const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
+  if (session) session.type = 'playback'
+} catch {
+  // Not supported here.
 }
 
 // Keep the song list's details fresh in the queue when the library is read again.
