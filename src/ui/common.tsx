@@ -79,6 +79,8 @@ export interface SheetItem {
   icon: ReactNode
   onClick: () => void
   danger?: boolean
+  /** Keep the menu open after tapping (the item opens another sheet in its place). */
+  stay?: boolean
 }
 
 /** A menu that slides up from the bottom of the screen. */
@@ -108,7 +110,7 @@ export function Sheet({ title, sub, art, items, onClose, children }: { title: st
             key={it.label}
             className={`sheet-item ${it.danger ? 'danger' : ''}`}
             onClick={() => {
-              onClose()
+              if (!it.stay) onClose()
               it.onClick()
             }}
           >
@@ -137,7 +139,7 @@ export function SongMenu({ songs, onClose, playlist }: { songs: Song[]; onClose:
       icon: <Heart size={20} fill={liked ? 'currentColor' : 'none'} />,
       onClick: () => editMusic({ kind: 'like', paths: songs.map((s) => s.path), liked: !liked, at: Date.now() })
     },
-    { label: 'Add to playlist', icon: <ListPlus size={20} />, onClick: () => setTimeout(() => setPick(true)) },
+    { label: 'Add to playlist', icon: <ListPlus size={20} />, stay: true, onClick: () => setPick(true) },
     downloaded
       ? { label: 'Remove download', icon: <Trash2 size={20} />, onClick: () => songs.forEach((s) => void removeDownload(s.id)) }
       : { label: 'Download', icon: <Download size={20} />, onClick: () => downloadSongs(songs) }
@@ -146,7 +148,7 @@ export function SongMenu({ songs, onClose, playlist }: { songs: Song[]; onClose:
   if (one?.album) items.push({ label: 'Go to album', icon: <Disc3 size={20} />, onClick: () => go({ kind: 'album', key: albumKey(one) }) })
   if (one) items.push({ label: 'Go to artist', icon: <Mic2 size={20} />, onClick: () => go({ kind: 'artist', name: one.artist || 'Unknown artist' }) })
   return (
-    <Sheet title={one ? one.title : `${songs.length} songs`} sub={one ? one.artist || 'Unknown artist' : undefined} art={one ? <Art song={one} size={44} /> : undefined} items={items} onClose={() => !pick && onClose()} />
+    <Sheet title={one ? one.title : `${songs.length} songs`} sub={one ? one.artist || 'Unknown artist' : undefined} art={one ? <Art song={one} size={44} /> : undefined} items={items} onClose={onClose} />
   )
 }
 
