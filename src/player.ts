@@ -134,13 +134,24 @@ export function playSongs(songs: Song[], from: number | 'shuffle'): void {
   }
 }
 
-export function toggle(): void {
+/** Plays (or carries on with) the current song: from the app's button and the lock screen alike. */
+export function play(): void {
   if (!get().queue.length) return
   getReadyToFade()
   if (!audio.src) return void start(get().index).then(() => resumeAt && ((audio.currentTime = resumeAt), (resumeAt = 0)))
   endCrossfade()
-  if (audio.paused) void audio.play().catch(() => undefined)
-  else audio.pause()
+  wakeWebAudio()
+  void audio.play().catch(() => showPlaying())
+}
+
+export function pause(): void {
+  endCrossfade()
+  audio.pause()
+}
+
+export function toggle(): void {
+  if (audio.paused) play()
+  else pause()
 }
 
 export function next(): void {
@@ -224,9 +235,12 @@ export const currentSong = (): Song | undefined => get().queue[get().index]
 function newDeck(): HTMLAudioElement {
   const el = new Audio()
   el.preload = 'auto'
-  el.addEventListener('play', () => el === audio && set({ playing: true }))
-  el.addEventListener('pause', () => el === audio && set({ playing: false }))
-  el.addEventListener('playing', () => setLockScreenButtons())
+  el.addEventListener('play', () => el === audio && showPlaying())
+  el.addEventListener('pause', () => el === audio && showPlaying())
+  el.addEventListener('playing', () => {
+    setLockScreenButtons()
+    if (el === audio) showPlaying()
+  })
   el.addEventListener('loadedmetadata', () => {
     if (el !== audio) return
     const song = currentSong()
@@ -295,6 +309,12 @@ function ensureGraph(): void {
       gains.set(el, gain)
     }
     graph = { ctx, gains }
+    // iPhones stop Web Audio by themselves (a call, Siri, another app's sound, a while on the lock
+    // screen). While a song is meant to be playing, start it again, or the song goes silent and
+    // the lock screen loses it.
+    ctx.addEventListener('statechange', () => {
+      if (ctx.state !== 'running' && !audio.paused) wakeWebAudio()
+    })
   } catch (err) {
     report(err)
   }
@@ -308,7 +328,7 @@ let unlocked = false
 function getReadyToFade(): void {
   if (!get().crossfade) return
   ensureGraph()
-  if (graph?.ctx.state !== 'running') void graph?.ctx.resume().catch(() => undefined)
+  wakeWebAudio()
   if (unlocked) return
   unlocked = true
   const spare = otherDeck()
@@ -344,9 +364,16 @@ function silence(): string {
   return URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }))
 }
 
-// Coming back to the app: make sure Web Audio is awake again.
+function wakeWebAudio(): void {
+  if (graph && graph.ctx.state !== 'running') void graph.ctx.resume().catch(() => undefined)
+}
+
+// Coming back to the app: make sure Web Audio is awake again, and the play button shows what's
+// really happening (the phone can pause or play the song while the app is in the background).
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && graph && graph.ctx.state !== 'running' && !audio.paused) void graph.ctx.resume().catch(() => undefined)
+  if (document.hidden) return
+  if (!audio.paused) wakeWebAudio()
+  showPlaying()
 })
 
 let fading: { from: HTMLAudioElement; timer: ReturnType<typeof setInterval> } | null = null
@@ -453,11 +480,10 @@ async function updateMediaSession(song: Song): Promise<void> {
 function setLockScreenButtons(): void {
   if (!('mediaSession' in navigator)) return
   const handlers: [MediaSessionAction, MediaSessionActionHandler | null][] = [
-    ['play', () => void audio.play()],
-    ['pause', () => {
-      endCrossfade()
-      audio.pause()
-    }],
+    // The same as the app's own play button, so it also works after the app was reopened (when the
+    // song isn't loaded yet) and wakes Web Audio when crossfade uses it.
+    ['play', () => play()],
+    ['pause', () => pause()],
     ['nexttrack', () => next()],
     ['previoustrack', () => previous()],
     ['seekto', (d) => d.seekTime !== undefined && seek(d.seekTime)],
@@ -475,6 +501,22 @@ function setLockScreenButtons(): void {
 }
 
 setLockScreenButtons()
+
+/**
+ * Shows whether the song is really playing, in the app and on the lock screen. Without telling the
+ * phone, an iPhone guesses, and can show "paused" while music plays (or the other way round), so
+ * its button does the opposite of what you see.
+ */
+function showPlaying(): void {
+  const playing = !!audio.src && !audio.paused
+  if (get().playing !== playing) set({ playing })
+  if (!('mediaSession' in navigator)) return
+  try {
+    navigator.mediaSession.playbackState = audio.src ? (playing ? 'playing' : 'paused') : 'none'
+  } catch {
+    // Not supported here.
+  }
+}
 
 // Tell the phone this is music (newer iPhones), so it treats it like a music app.
 try {
