@@ -7,7 +7,7 @@
 import { create } from 'zustand'
 import * as db from './db'
 import { createJson, download, DriveError, readJson, readStart, scanFolder, whoAmI, writeJson, type DriveFile } from './drive'
-import { canUseDrive, quietReconnect, restoreToken, SignInNeeded } from './google'
+import { canUseDrive, restoreToken, SignInNeeded } from './google'
 import { bytesNeeded, readTags } from './id3'
 import { applyMusicEdit, emptyMusicData, normalizeMusicData, type MusicData, type MusicEdit } from './musicLibrary'
 import { guessFromName, type Song } from './song'
@@ -95,9 +95,9 @@ export async function startLibrary(): Promise<void> {
     db.get<MusicEdit[]>('kv', 'pending'),
     db.get<boolean>('kv', 'keepAll')
   ])
-  // The key ran out while the app was closed: go to Google and straight back by itself, rather than
-  // waiting for a tap on Reconnect (downloaded songs never need this).
-  if (!auth.signedIn && !auth.error && folder && (await quietReconnect())) return
+  // The key ran out while the app was closed: the app still opens straight away (downloads play), and
+  // the Reconnect bar gets a new key with one tap. It never leaves for Google's page by itself: on a
+  // phone's home screen that trip could get stuck on a blank white page and the app never opened.
   set({
     ready: true,
     signedIn: auth.signedIn,

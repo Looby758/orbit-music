@@ -18,9 +18,15 @@ export default function App() {
   const page = useNav(currentPage)
   const online = useOnline()
   useEffect(() => {
-    void startLibrary().then(restoreSession)
+    // If something saved on the phone can't be read, open anyway (and say so) rather than stay blank.
+    void startLibrary()
+      .then(restoreSession)
+      .catch((err: unknown) => {
+        console.error(err)
+        if (!useLibrary.getState().ready) useLibrary.setState({ ready: true, error: `Orbit Music couldn’t read what’s saved on this phone (${err instanceof Error ? err.message : String(err)}).` })
+      })
   }, [])
-  if (!ready) return null
+  if (!ready) return <Starting />
   // Set up once: client ID, sign-in, folder. Once there's a folder, the app works even signed out (downloads play).
   if (!folder) return <Setup />
   const onSearch = page.kind === 'search'
@@ -74,4 +80,26 @@ function useOnline(): boolean {
     }
   }, [])
   return online
+}
+
+/** While the app reads what's saved on the phone (usually a moment); says so if it takes a while. */
+function Starting() {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 4000)
+    return () => clearTimeout(t)
+  }, [])
+  return (
+    <div className="starting" data-starting>
+      <img src="./icon.svg" alt="" width={64} height={64} />
+      {slow && (
+        <>
+          <p>Orbit Music is taking a while to open.</p>
+          <button className="btn primary" onClick={() => location.reload()}>
+            Try again
+          </button>
+        </>
+      )}
+    </div>
+  )
 }
