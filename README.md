@@ -40,9 +40,8 @@ It's a web app you add to your phone's home screen. It runs from GitHub Pages at
 ## Things to know
 
 - Downloaded songs always play from the phone, signed in to Google or not.
-- Google gives the app a key that lasts about an hour. When the app opens after that, it goes to
-  Google and straight back by itself for a new one (no tap), and only shows the "Reconnect" bar if
-  Google wants you to choose something.
+- Google gives the app a key that lasts about an hour. After that the app still opens straight away
+  (downloaded songs play) and shows a "Reconnect" bar: one tap goes to Google and straight back.
 - **Stay signed in** (Settings → Google account): paste the client ID's **Client secret** (Google
   Cloud → Credentials → the Orbit Music client) and the app gets new keys by itself in the
   background, with no trip to Google at all. Publish the app under OAuth consent screen → Audience,

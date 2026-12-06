@@ -5,9 +5,8 @@
  *
  * Staying signed in: with the client ID's "client secret" added too, Google also gives a long-lasting
  * "refresh" key, and the app quietly swaps it for a new hour-long key whenever the old one runs out,
- * with no going to Google's page at all. Without the secret, the app still goes to Google and straight
- * back by itself when it opens (Google doesn't ask again once you've said yes), and only shows the
- * Reconnect bar if Google wants you to choose something.
+ * with no going to Google's page at all. Without the secret, the app opens as normal once the hour is up
+ * and shows the Reconnect bar: one tap goes to Google and straight back.
  *
  * The Google client ID (and secret) are yours: made once in Google Cloud (the same project Orbit's
  * Google sign-in uses), with this app's web address allowed. They're kept only on this phone.
@@ -172,20 +171,6 @@ export async function signIn(ask = false, quiet = false): Promise<void> {
     else if (quiet) q.set('prompt', 'none')
   }
   location.assign(`${AUTH_URL}?${q}`)
-}
-
-/**
- * When the app opens and the key has run out: go to Google and straight back by itself (no tap),
- * at most once every ten minutes so it can never go round in circles.
- */
-export async function quietReconnect(): Promise<boolean> {
-  if (hasToken() || refresh || !navigator.onLine) return false
-  if (!(await savedClientId()) || (await savedClientSecret())) return false
-  const last = Number(localStorage.getItem('orbit-quiet-sign-in') ?? 0)
-  if (Date.now() - last < 10 * 60_000) return false
-  localStorage.setItem('orbit-quiet-sign-in', String(Date.now()))
-  await signIn(false, true)
-  return true
 }
 
 export class SignInNeeded extends Error {

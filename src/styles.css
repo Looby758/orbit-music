@@ -854,3 +854,20 @@ a.list-row {
   vertical-align: -2px;
   color: var(--accent);
 }
+
+/* While the app opens */
+.starting {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.starting p {
+  margin: 0;
+}
