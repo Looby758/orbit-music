@@ -319,16 +319,41 @@ export function albumsOf(songs: LocalSong[]): Album[] {
   return list.sort((x, y) => fold(x.name).localeCompare(fold(y.name)) || fold(x.artist).localeCompare(fold(y.artist)))
 }
 
-/** Artists, by name; songs without one go under "Unknown artist". */
+/** Band names that have a separator in them but are one artist. */
+const ONE_ARTIST = new Set(['tyler, the creator', 'earth, wind & fire', 'simon & garfunkel', 'hall & oates', 'daryl hall & john oates', 'crosby, stills, nash & young', 'crosby, stills & nash', 'emerson, lake & palmer', 'blood, sweat & tears', 'peter, paul and mary', 'mumford & sons', 'marina & the diamonds', 'florence + the machine', 'sam & dave', 'ashford & simpson', 'kool & the gang', 'chase & status', 'macklemore & ryan lewis', 'above & beyond'])
+
+/**
+ * The artists in a song's artist tag: "Drake, Future & Travis Scott", "A feat. B", "A x B", "A; B" and
+ * "A / B" each give every artist on its own. Bands like "Simon & Garfunkel", "Bob Marley & The Wailers"
+ * and "AC/DC" stay as one.
+ */
+export function splitArtists(artist: string | undefined): string[] {
+  const whole = (artist ?? '').replace(/\s+/g, ' ').trim()
+  if (!whole) return []
+  if (ONE_ARTIST.has(whole.toLowerCase())) return [whole]
+  const parts = whole
+    // "Song (feat. B)" style brackets around the featured part
+    .replace(/\s*[([]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^)\]]*)[)\]]?/gi, ' feat. $1')
+    .split(/\s*(?:\u0000|;|,|\s\/\s|\s(?:feat\.?|ft\.?|featuring|x|×|vs\.?)\s|\s&\s(?!the\s))\s*/i)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const out: string[] = []
+  for (const p of parts) if (!out.some((o) => o.toLowerCase() === p.toLowerCase())) out.push(p)
+  return out.length ? out : [whole]
+}
+
+/** Artists, by name; a song with several artists is under each one, and songs without one go under "Unknown artist". */
 export function artistsOf(songs: LocalSong[]): Artist[] {
   const map = new Map<string, Artist>()
   for (const s of songs) {
-    const name = s.artist || 'Unknown artist'
-    const key = name.toLowerCase()
-    let a = map.get(key)
-    if (!a) map.set(key, (a = { name, songs: [], albums: 0 }))
-    a.songs.push(s)
-    if (!a.art && s.art) a.art = s.path
+    const names = splitArtists(s.artist)
+    for (const name of names.length ? names : ['Unknown artist']) {
+      const key = name.toLowerCase()
+      let a = map.get(key)
+      if (!a) map.set(key, (a = { name, songs: [], albums: 0 }))
+      a.songs.push(s)
+      if (!a.art && s.art) a.art = s.path
+    }
   }
   const list = [...map.values()]
   for (const a of list) a.albums = new Set(a.songs.map((s) => s.album).filter(Boolean)).size
