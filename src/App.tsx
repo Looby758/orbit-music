@@ -17,16 +17,17 @@ export default function App() {
   const error = useLibrary((s) => s.error)
   const page = useNav(currentPage)
   const online = useOnline()
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     // If something saved on the phone can't be read, open anyway (and say so) rather than stay blank.
     void startLibrary()
       .then(restoreSession)
       .catch((err: unknown) => {
         console.error(err)
-        if (!useLibrary.getState().ready) useLibrary.setState({ ready: true, error: `Orbit Music couldn’t read what’s saved on this phone (${err instanceof Error ? err.message : String(err)}).` })
+        if (!useLibrary.getState().ready) setFailed(true)
       })
   }, [])
-  if (!ready) return <Starting />
+  if (!ready) return <Starting failed={failed} />
   // Set up once: client ID, sign-in, folder. Once there's a folder, the app works even signed out (downloads play).
   if (!folder) return <Setup />
   const onSearch = page.kind === 'search'
@@ -38,9 +39,7 @@ export default function App() {
         </div>
       )}
       {online && needsSignIn && !signedIn && (
-        <button className="banner action" onClick={() => void signIn()} data-reconnect>
-          Reconnect to Google to play songs that aren’t downloaded. Tap here.
-        </button>
+        <ReconnectBar />
       )}
       {error && (
         <button className="banner error" onClick={() => useLibrary.setState({ error: null })}>
@@ -83,7 +82,7 @@ function useOnline(): boolean {
 }
 
 /** While the app reads what's saved on the phone (usually a moment); says so if it takes a while. */
-function Starting() {
+function Starting({ failed }: { failed: boolean }) {
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     const t = setTimeout(() => setSlow(true), 4000)
@@ -92,14 +91,34 @@ function Starting() {
   return (
     <div className="starting" data-starting>
       <img src="./icon.svg" alt="" width={64} height={64} />
-      {slow && (
+      {(slow || failed) && (
         <>
-          <p>Orbit Music is taking a while to open.</p>
+          <p>{failed ? 'Orbit Music couldn’t read what’s saved on this phone. Close the app fully and open it again, or tap Try again.' : 'Orbit Music is taking a while to open.'}</p>
           <button className="btn primary" onClick={() => location.reload()}>
             Try again
           </button>
         </>
       )}
     </div>
+  )
+}
+
+/** Goes to Google for a new key. Shows that something is happening, and why not if it can't. */
+function ReconnectBar() {
+  const [going, setGoing] = useState(false)
+  const tap = (): void => {
+    if (going) return
+    setGoing(true)
+    signIn().catch((err: unknown) => {
+      setGoing(false)
+      useLibrary.setState({ error: `Couldn’t go to Google: ${err instanceof Error ? err.message : String(err)}` })
+    })
+    // If the phone hasn't left for Google's page after a while, let the bar be tapped again.
+    setTimeout(() => setGoing(false), 8000)
+  }
+  return (
+    <button className="banner action" onClick={tap} data-reconnect>
+      {going ? 'Opening Google…' : 'Reconnect to Google to play songs that aren’t downloaded. Tap here.'}
+    </button>
   )
 }

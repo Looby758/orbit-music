@@ -31,15 +31,28 @@ let refresh: string | null = null
 /** This app's own address, which Google sends you back to (it must be listed in the client ID's settings). */
 export const returnAddress = (): string => `${location.origin}${location.pathname}`
 
+// Kept in memory once read, so a tap on Reconnect goes to Google at once, without waiting on the
+// phone's storage (which iPhones can leave stuck after the app has been in the background).
+let clientIdKept: string | undefined
+let secretKept: string | undefined
+let emailKept: string | undefined
+
 export async function savedClientId(): Promise<string> {
-  return (await get<string>('kv', 'clientId')) ?? ''
+  return (clientIdKept ??= (await get<string>('kv', 'clientId')) ?? '')
 }
-export const saveClientId = (id: string): Promise<void> => put('kv', 'clientId', id.trim())
+export const saveClientId = (id: string): Promise<void> => {
+  clientIdKept = id.trim()
+  return put('kv', 'clientId', id.trim())
+}
 
 export async function savedClientSecret(): Promise<string> {
-  return (await get<string>('kv', 'clientSecret')) ?? ''
+  return (secretKept ??= (await get<string>('kv', 'clientSecret')) ?? '')
+}
+async function savedEmail(): Promise<string> {
+  return (emailKept ??= (await get<string>('kv', 'email').catch(() => undefined)) ?? '')
 }
 export async function saveClientSecret(secret: string): Promise<void> {
+  secretKept = secret.trim()
   if (secret.trim()) await put('kv', 'clientSecret', secret.trim())
   else {
     await del('kv', 'clientSecret')
@@ -61,6 +74,8 @@ const remember = async (value: string, expiresIn: string | number | null): Promi
 /** On opening: the key Google just sent back (in the address), or the one kept from before. */
 export async function restoreToken(): Promise<{ signedIn: boolean; error?: string }> {
   refresh = (await get<string>('kv', 'refresh')) ?? null
+  // Ready for a tap on Reconnect.
+  void Promise.all([savedClientId(), savedClientSecret(), savedEmail()]).catch(() => undefined)
   const fromHash = new URLSearchParams(location.hash.slice(1))
   const fromQuery = new URLSearchParams(location.search)
   const back = fromHash.has('access_token') || fromHash.has('error') ? fromHash : fromQuery.has('code') || fromQuery.has('error') ? fromQuery : null
@@ -146,7 +161,7 @@ export async function signIn(ask = false, quiet = false): Promise<void> {
   sessionStorage.setItem('orbit-sign-in', state)
   if (quiet) sessionStorage.setItem('orbit-sign-in-quiet', '1')
   else sessionStorage.removeItem('orbit-sign-in-quiet')
-  const email = await get<string>('kv', 'email')
+  const email = await savedEmail()
   const q = new URLSearchParams({
     client_id: clientId,
     redirect_uri: returnAddress(),
