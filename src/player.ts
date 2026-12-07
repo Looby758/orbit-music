@@ -10,6 +10,7 @@ import { download } from './drive'
 import * as db from './db'
 import type { Song } from './song'
 import { canFadeVolume, CROSSFADE_MAX, fadeLength, fadeVolumes, shouldCrossfade } from './crossfade'
+import { activeGains, cleanEq, DEFAULT_EQ, EQ_BANDS, type MusicEq } from './eq'
 
 export type Repeat = 'off' | 'all' | 'one'
 
@@ -26,9 +27,11 @@ interface PlayerState {
   error: string | null
   /** Seconds to fade from one song into the next (0 is off). Kept on this phone. */
   crossfade: number
+  /** The equaliser. Kept on this phone. */
+  eq: MusicEq
 }
 
-export const usePlayer = create<PlayerState>(() => ({ queue: [], index: 0, playing: false, loading: null, position: 0, duration: 0, shuffle: false, repeat: 'off', error: null, crossfade: 0 }))
+export const usePlayer = create<PlayerState>(() => ({ queue: [], index: 0, playing: false, loading: null, position: 0, duration: 0, shuffle: false, repeat: 'off', error: null, crossfade: 0, eq: DEFAULT_EQ }))
 const set = usePlayer.setState
 const get = usePlayer.getState
 
@@ -281,14 +284,15 @@ function newDeck(): HTMLAudioElement {
   return el
 }
 
-// ---------- Crossfading ----------
+// ---------- Crossfading and the equaliser ----------
 
 /**
  * Most phones fade by changing each player's volume. iPhones don't let web apps do that, so
  * there the sound goes through a Web Audio volume knob instead (only once crossfade is turned on).
+ * The equaliser always needs Web Audio: once it's turned on, both players go through its filters.
  */
 export const volumeWorks = canFadeVolume()
-let graph: { ctx: AudioContext; gains: Map<HTMLAudioElement, GainNode> } | null = null
+let graph: { ctx: AudioContext; gains: Map<HTMLAudioElement, GainNode>; eq: BiquadFilterNode[]; preamp: GainNode } | null = null
 
 function setVolume(el: HTMLAudioElement, v: number): void {
   const gain = graph?.gains.get(el)
@@ -296,19 +300,40 @@ function setVolume(el: HTMLAudioElement, v: number): void {
   else el.volume = v
 }
 
-/** Wires both players through Web Audio (iPhone, crossfade on). Once wired, they stay wired. */
+/** Whether the sound has to go through Web Audio: for the equaliser, or for crossfade on an iPhone. */
+const needsGraph = (): boolean => get().eq.on || (!volumeWorks && get().crossfade > 0)
+
+/**
+ * Wires both players through Web Audio: each through its own volume knob, then the equaliser's
+ * ten filters and preamp (the same as Orbit on the computer). Once wired, they stay wired.
+ */
 function ensureGraph(): void {
-  if (volumeWorks || graph || !get().crossfade) return
+  if (graph || !needsGraph()) return
   try {
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     const ctx = new Ctx()
+    const eq = EQ_BANDS.map((hz, i) => {
+      const f = ctx.createBiquadFilter()
+      f.type = i === 0 ? 'lowshelf' : i === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking'
+      f.frequency.value = hz
+      f.Q.value = 1.4
+      f.gain.value = 0
+      return f
+    })
+    const preamp = ctx.createGain()
+    let node: AudioNode = eq[0]
+    for (const f of eq.slice(1)) node = node.connect(f)
+    node.connect(preamp).connect(ctx.destination)
     const gains = new Map<HTMLAudioElement, GainNode>()
     for (const el of decks) {
       const gain = ctx.createGain()
-      ctx.createMediaElementSource(el).connect(gain).connect(ctx.destination)
+      gain.gain.value = el.volume
+      el.volume = 1
+      ctx.createMediaElementSource(el).connect(gain).connect(eq[0])
       gains.set(el, gain)
     }
-    graph = { ctx, gains }
+    graph = { ctx, gains, eq, preamp }
+    applyEq(true)
     // iPhones stop Web Audio by themselves (a call, Siri, another app's sound, a while on the lock
     // screen). While a song is meant to be playing, start it again, or the song goes silent and
     // the lock screen loses it.
@@ -320,16 +345,39 @@ function ensureGraph(): void {
   }
 }
 
+/** Sets the equaliser's filters (gliding, so moving a band doesn't click). */
+function applyEq(now = false): void {
+  if (!graph) return
+  const { bands, preamp } = activeGains(get().eq)
+  const t = graph.ctx.currentTime
+  graph.eq.forEach((f, i) => (now ? (f.gain.value = bands[i] ?? 0) : f.gain.setTargetAtTime(bands[i] ?? 0, t, 0.05)))
+  const level = Math.pow(10, preamp / 20)
+  if (now) graph.preamp.gain.value = level
+  else graph.preamp.gain.setTargetAtTime(level, t, 0.05)
+}
+
+/** Changes the equaliser, and keeps it on this phone. Called from a tap, so Web Audio can start. */
+export function setEq(eq: MusicEq): void {
+  set({ eq })
+  void db.put('kv', 'eq', eq)
+  ensureGraph()
+  applyEq()
+  if (!audio.paused) wakeWebAudio()
+}
+
+void db.get<unknown>('kv', 'eq').then((saved) => saved !== undefined && set({ eq: cleanEq(saved) }))
+
 let unlocked = false
 /**
  * Called when you press play: wires up Web Audio if it's needed, wakes it, and (once) plays a
  * moment of silence on the spare player, so the phone lets it start the next song by itself later.
  */
 function getReadyToFade(): void {
-  if (!get().crossfade) return
-  ensureGraph()
-  wakeWebAudio()
-  if (unlocked) return
+  if (needsGraph()) {
+    ensureGraph()
+    wakeWebAudio()
+  }
+  if (!get().crossfade || unlocked) return
   unlocked = true
   const spare = otherDeck()
   if (spare.src) return

@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { ChevronDown, Heart, ListMusic, MoreHorizontal, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, X } from 'lucide-react'
+import { ChevronDown, Heart, ListMusic, MoreHorizontal, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersVertical, X } from 'lucide-react'
 import { useLibrary } from '../library'
 import { back, openNowPlaying, useNav } from '../nav'
 import { cycleRepeat, jump, next, previous, removeFromQueue, seek, toggle, toggleShuffle, usePlayer } from '../player'
 import { formatTime } from '../song'
 import { Art, SongMenu, toggleLike } from './common'
+import { EqualiserSheet } from './Equaliser'
 
 /** The bar above the tabs: the song, and play/pause. Tap it for the full player. */
 export function MiniPlayer() {
@@ -44,6 +45,8 @@ export function NowPlaying() {
   const [scrub, setScrub] = useState<number | null>(null)
   const [menu, setMenu] = useState(false)
   const [showQueue, setShowQueue] = useState(false)
+  const [sound, setSound] = useState(false)
+  const eqOn = usePlayer((s) => s.eq.on)
   if (!open || !song) return null
   const shown = scrub ?? position
   const upNext = queue.slice(index + 1)
@@ -137,8 +140,12 @@ export function NowPlaying() {
         <button className={`btn ${showQueue ? 'primary' : ''}`} onClick={() => setShowQueue(!showQueue)} data-now-queue>
           <ListMusic size={18} /> Up next{upNext.length ? ` (${upNext.length})` : ''}
         </button>
+        <button className={`btn ${eqOn ? 'eq-on' : ''}`} onClick={() => setSound(true)} data-now-eq>
+          <SlidersVertical size={18} /> Equaliser
+        </button>
       </div>
       {menu && <SongMenu songs={[song]} onClose={() => setMenu(false)} />}
+      {sound && <EqualiserSheet onClose={() => setSound(false)} />}
     </div>
   )
 }
