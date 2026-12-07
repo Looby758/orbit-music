@@ -681,6 +681,10 @@ main {
 .now-foot {
   display: flex;
   justify-content: center;
+  gap: 10px;
+}
+.btn.eq-on svg {
+  color: var(--accent);
 }
 
 /* Setup and settings */
@@ -870,4 +874,89 @@ a.list-row {
 }
 .starting p {
   margin: 0;
+}
+
+/* Equaliser (Settings, and the player's Sound sheet) */
+.eq-presets {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 10px -4px 4px;
+  padding: 0 4px 6px;
+  scrollbar-width: none;
+}
+.eq-preset {
+  flex: none;
+  padding: 7px 14px;
+  border-radius: 18px;
+  background: var(--bg-3);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.eq-preset.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.eq-bands {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding: 12px 2px 8px;
+  border-radius: 12px;
+  background: var(--bg);
+  transition: opacity 0.15s;
+}
+.eq-bands.off {
+  opacity: 0.45;
+}
+.eq-gap {
+  flex: none;
+  width: 1px;
+  margin: 18px 1px;
+  background: var(--bg-3);
+}
+.eq-band {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.eq-band em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.eq-band span {
+  font-size: 11px;
+  color: var(--faint);
+}
+.eq-band input[type='range'] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 26px;
+  height: 150px;
+  margin: 0;
+  accent-color: var(--accent);
+  touch-action: none;
+}
+.eq-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.eq-foot .faint {
+  flex: 1;
+}
+.eq-foot .btn {
+  flex: none;
+}
+.card-box .eq {
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bg-3);
 }

@@ -7,6 +7,7 @@ import { back } from '../nav'
 import * as db from '../db'
 import { volumeWorks, setCrossfade, usePlayer } from '../player'
 import { CROSSFADE_MAX } from '../crossfade'
+import { Equaliser } from './Equaliser'
 
 /** First time: your Google client ID, then signing in, then your music folder. */
 export function Setup() {
@@ -273,6 +274,7 @@ export function SettingsPage() {
           <span className="range-value">{crossfade ? `${crossfade} s` : 'Off'}</span>
         </label>
         <input type="range" className="setting-range" min={0} max={CROSSFADE_MAX} step={1} value={crossfade} onChange={(e) => setCrossfade(Number(e.target.value))} data-crossfade aria-label="Crossfade between songs" />
+        <Equaliser />
       </section>
       <section className="card-box">
         <h2>Downloads</h2>

@@ -15,6 +15,9 @@ It's a web app you add to your phone's home screen. It runs from GitHub Pages at
 - Plays with the lock screen and headphone controls, shuffle, repeat and Up next.
 - Crossfades between songs (Settings → Playing, up to 12 seconds). iPhones don't let web apps change a
   song's volume, so there the sound goes through Web Audio once crossfade is on.
+- An equaliser like Orbit's on the computer (the same ten bands, preamp and presets): from the
+  **Equaliser** button in the full player, or Settings → Playing. It's kept on this phone. Once it's
+  on, the sound goes through Web Audio.
 - Likes, plays and playlist changes are written to `orbit-music.json` in the music folder, the same
   file Orbit on the computer uses, so both stay in step.
 - Downloads songs, albums or playlists to the phone for playing with no signal.
