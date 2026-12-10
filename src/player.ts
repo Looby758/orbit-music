@@ -10,6 +10,7 @@ import { download } from './drive'
 import * as db from './db'
 import type { Song } from './song'
 import { canFadeVolume, CROSSFADE_MAX, fadeLength, fadeVolumes, shouldCrossfade } from './crossfade'
+import { oggOpusToCaf } from './opusCaf'
 import { activeGains, cleanEq, DEFAULT_EQ, EQ_BANDS, type MusicEq } from './eq'
 
 export type Repeat = 'off' | 'all' | 'one'
@@ -60,7 +61,7 @@ function sound(song: Song, onProgress?: (done: number) => void): Promise<string>
       // A downloaded song always plays from this phone, signed in to Google or not.
       const saved = await downloadedBlob(song.id).catch(() => undefined)
       const blob = saved ?? (await download(song.id, onProgress))
-      return URL.createObjectURL(blob)
+      return URL.createObjectURL(await playable(blob))
     })()
     url.catch(() => fetched.delete(key))
     fetched.set(key, url)
@@ -72,6 +73,21 @@ function sound(song: Song, onProgress?: (done: number) => void): Promise<string>
     }
   }
   return url
+}
+
+/** Whether this phone plays .opus files as they are (iPhones don't). */
+const playsOgg = (): boolean => !!new Audio().canPlayType('audio/ogg; codecs="opus"')
+
+/**
+ * An .opus song on a phone that can't play it as it is: the same sound, moved into Apple's CAF
+ * wrapper, which it can (see opusCaf.ts). Anything else is played as it is.
+ */
+async function playable(blob: Blob): Promise<Blob> {
+  const start = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
+  const ogg = start[0] === 0x4f && start[1] === 0x67 && start[2] === 0x67 && start[3] === 0x53
+  if (!ogg || playsOgg()) return blob
+  const caf = oggOpusToCaf(new Uint8Array(await blob.arrayBuffer()))
+  return caf ? new Blob([caf as BlobPart], { type: 'audio/x-caf' }) : blob
 }
 
 function prefetchNext(): void {
