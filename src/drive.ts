@@ -153,6 +153,12 @@ export async function readStart(id: string, bytes: number): Promise<Uint8Array> 
   return new Uint8Array(await res.arrayBuffer())
 }
 
+/** The last bytes of a file (an Opus song's length is at its end). */
+export async function readEnd(id: string, bytes: number): Promise<Uint8Array> {
+  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=-${bytes}` }, cache: 'no-store' })
+  return new Uint8Array(await res.arrayBuffer())
+}
+
 /** A whole file, with how far along it is (0 to 1). */
 export async function download(id: string, onProgress?: (done: number) => void, signal?: AbortSignal): Promise<Blob> {
   const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { signal, cache: 'no-store' })
