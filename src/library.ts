@@ -29,7 +29,17 @@ interface CachedTags {
   track?: number
   durationMs?: number
   art: boolean
+  /** Which version of the details reader read it (missing: the first, which only read MP3s). */
+  reader?: number
 }
+
+/**
+ * The details reader's version. Before 2 only MP3s were read, and AAC and Opus songs were kept
+ * with no details or cover, so those are read again.
+ */
+const TAG_READER = 2
+const cacheStillGood = (cached: CachedTags, f: DriveFile & { path: string }): boolean =>
+  cached.modified === f.modifiedTime && ((cached.reader ?? 1) >= TAG_READER || tagFormat(f.name) === 'mp3')
 
 interface LibraryState {
   ready: boolean
@@ -166,7 +176,7 @@ async function readLibrary(): Promise<void> {
     const toRead: typeof scan.songs = []
     for (const f of scan.songs) {
       const cached = await db.get<CachedTags>('tags', f.id)
-      if (cached && cached.modified === f.modifiedTime) songs.push(toSong(f, cached))
+      if (cached && cacheStillGood(cached, f)) songs.push(toSong(f, cached))
       else toRead.push(f)
     }
     let read = songs.length
@@ -239,7 +249,7 @@ async function readSongTags(f: DriveFile & { path: string }): Promise<CachedTags
       .then((tail) => oggDurationMs(tail, head) || undefined)
       .catch(() => undefined)
   }
-  const cached: CachedTags = { modified: f.modifiedTime ?? '', title: t.title, artist: t.artist, album: t.album, year: t.year, genre: t.genre, track: t.track, durationMs: t.durationMs, art: !!t.picture }
+  const cached: CachedTags = { modified: f.modifiedTime ?? '', title: t.title, artist: t.artist, album: t.album, year: t.year, genre: t.genre, track: t.track, durationMs: t.durationMs, art: !!t.picture, reader: TAG_READER }
   if (t.picture) await db.put('art', f.id, new Blob([t.picture.data as BlobPart], { type: t.picture.mime }))
   else await db.del('art', f.id)
   await db.put('tags', f.id, cached)
