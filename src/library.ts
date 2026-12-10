@@ -6,11 +6,12 @@
 
 import { create } from 'zustand'
 import * as db from './db'
-import { createJson, download, DriveError, readJson, readStart, scanFolder, whoAmI, writeJson, type DriveFile } from './drive'
+import { createJson, download, DriveError, readEnd, readJson, readStart, scanFolder, whoAmI, writeJson, type DriveFile } from './drive'
 import { canUseDrive, restoreToken, SignInNeeded } from './google'
-import { bytesNeeded, readTags } from './id3'
+import { bytesNeeded, readTags, type SongTags } from './id3'
+import { mp4BytesNeeded, oggBytesNeeded, oggDurationMs, readMp4Tags, readOggTags, tagFormat } from './tags'
 import { applyMusicEdit, emptyMusicData, normalizeMusicData, type MusicData, type MusicEdit } from './musicLibrary'
-import { guessFromName, type Song } from './song'
+import { guessFromName, pairPhoneCopies, type Song } from './song'
 import { parseRemoteFile, sortRemotes, type RemoteFile } from './remote'
 
 export interface Folder {
@@ -155,7 +156,8 @@ async function readLibrary(): Promise<void> {
   if (!folder) return
   set({ scan: { found: 0, read: 0 }, error: null })
   try {
-    const scan = await scanFolder(folder.id, (found) => set({ scan: { found, read: 0 } }))
+    const found = await scanFolder(folder.id, (found) => set({ scan: { found, read: 0 } }))
+    const scan = { ...found, songs: pairPhoneCopies(found.songs) }
     // The playlists first: they're quick, and they're what you came for.
     await readData(scan.data)
     void readRemotes(scan.remotes)
@@ -223,10 +225,20 @@ function toSong(f: DriveFile & { path: string }, tags: CachedTags | null): Song 
 /** A song's details and cover, from the start of the file. */
 async function readSongTags(f: DriveFile & { path: string }): Promise<CachedTags> {
   const size = Number(f.size) || 0
+  // By the file's own name: an Opus song with a phone copy is read from the copy (an .m4a).
+  const format = tagFormat(f.name)
   let head = await readStart(f.id, Math.min(65536, size || 65536))
-  const need = bytesNeeded(head)
+  const need = format === 'mp3' ? bytesNeeded(head) : format === 'mp4' ? mp4BytesNeeded(head) : format === 'ogg' ? oggBytesNeeded(head) : 0
   if (need > head.length && head.length < size) head = await readStart(f.id, Math.min(need, size, 12_000_000))
-  const t = f.path.toLowerCase().endsWith('.mp3') ? readTags(head, size) : {}
+  let t: SongTags = {}
+  if (format === 'mp3') t = readTags(head, size)
+  else if (format === 'mp4') t = readMp4Tags(head)
+  else if (format === 'ogg') {
+    t = readOggTags(head)
+    t.durationMs = await readEnd(f.id, Math.min(65536, size || 65536))
+      .then((tail) => oggDurationMs(tail, head) || undefined)
+      .catch(() => undefined)
+  }
   const cached: CachedTags = { modified: f.modifiedTime ?? '', title: t.title, artist: t.artist, album: t.album, year: t.year, genre: t.genre, track: t.track, durationMs: t.durationMs, art: !!t.picture }
   if (t.picture) await db.put('art', f.id, new Blob([t.picture.data as BlobPart], { type: t.picture.mime }))
   else await db.del('art', f.id)

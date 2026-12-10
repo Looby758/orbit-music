@@ -73,3 +73,24 @@ export const formatTime = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
+
+/**
+ * Orbit on the computer can keep an AAC copy beside each Opus song ("Song.opus" and "Song.m4a"),
+ * because iPhones can't play Opus. Here each pair is one song: still named by the Opus file's path
+ * (so playlists, likes and plays match the computer's), but playing and read from the AAC copy.
+ */
+export function pairPhoneCopies<F extends { name: string; path: string }>(files: F[]): F[] {
+  const byPath = new Map(files.map((f) => [f.path.toLowerCase(), f]))
+  const copies = new Set<string>()
+  for (const f of files) {
+    const p = f.path.toLowerCase()
+    if (p.endsWith('.opus') && byPath.has(p.replace(/\.opus$/, '.m4a'))) copies.add(p.replace(/\.opus$/, '.m4a'))
+  }
+  if (!copies.size) return files
+  return files
+    .filter((f) => !copies.has(f.path.toLowerCase()))
+    .map((f) => {
+      const copy = f.path.toLowerCase().endsWith('.opus') ? byPath.get(f.path.toLowerCase().replace(/\.opus$/, '.m4a')) : undefined
+      return copy && copies.has(copy.path.toLowerCase()) ? { ...copy, path: f.path } : f
+    })
+}
