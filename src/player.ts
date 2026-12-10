@@ -90,6 +90,7 @@ async function start(index: number, autoplay = true): Promise<void> {
   const song = get().queue[index]
   if (!song) return
   const id = ++playId
+  releaseHold()
   endCrossfade()
   counted = false
   set({ index, position: 0, duration: song.durationMs / 1000, error: null, loading: 0 })
@@ -142,8 +143,10 @@ export function play(): void {
   if (!get().queue.length) return
   getReadyToFade()
   if (!audio.src) return void start(get().index).then(() => resumeAt && ((audio.currentTime = resumeAt), (resumeAt = 0)))
+  if (held) return unhold()
   endCrossfade()
   wakeWebAudio()
+  keepPlaybackSession()
   const el = audio
   const tries = ++resumeTries
   void el.play().then(
@@ -181,13 +184,78 @@ function reloadAndPlay(el: HTMLAudioElement): void {
 
 export function pause(): void {
   resumeTries++
+  if (held) return
   endCrossfade()
+  if (holdPause()) return
   audio.pause()
 }
 
 export function toggle(): void {
-  if (audio.paused) play()
+  if (audio.paused || held) play()
   else pause()
+}
+
+/**
+ * Pausing on the lock screen with the equaliser on. The equaliser runs the sound through Web Audio,
+ * and an iPhone switches Web Audio off once nothing plays while the app is in the background, and
+ * won't switch it back on until the app is opened: the song "plays" in silence and drops off the
+ * lock screen. So there, pausing turns the song all the way down and holds it where it was instead
+ * of stopping it, and play turns it back up from that spot. After 10 minutes it pauses for real,
+ * so a held song doesn't run all night.
+ */
+let held: { el: HTMLAudioElement; at: number; timer: ReturnType<typeof setTimeout> } | null = null
+const HOLD_MS = 10 * 60_000
+/** Too quiet to hear (−80 dB), but not nothing, so the phone still counts it as playing. */
+const HELD_VOLUME = 0.0001
+
+function holdPause(): boolean {
+  if (!graph || !document.hidden || audio.paused) return false
+  const el = audio
+  held = { el, at: el.currentTime, timer: setTimeout(() => releaseHold(), HOLD_MS) }
+  el.loop = true
+  setVolume(el, HELD_VOLUME)
+  showPlaying()
+  return true
+}
+
+/** Back to playing from where it was held. */
+function unhold(): void {
+  if (!held) return
+  const { el, at, timer } = held
+  clearTimeout(timer)
+  held = null
+  el.loop = false
+  if (el !== audio) return showPlaying()
+  el.currentTime = at
+  set({ position: at })
+  setVolume(el, 1)
+  wakeWebAudio()
+  if (el.paused) void el.play().catch(() => showPlaying())
+  showPlaying()
+}
+
+/** Held too long, or the app was opened: pause for real, at the held spot. */
+function releaseHold(): void {
+  if (!held) return
+  const { el, at, timer } = held
+  clearTimeout(timer)
+  held = null
+  el.loop = false
+  el.pause()
+  el.currentTime = at
+  setVolume(el, 1)
+  if (el === audio) set({ position: at })
+  showPlaying()
+}
+
+/** Tell the phone again that this is music (it can forget after a while paused). */
+function keepPlaybackSession(): void {
+  try {
+    const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
+    if (session && session.type !== 'playback') session.type = 'playback'
+  } catch {
+    // Not supported here.
+  }
 }
 
 export function next(): void {
@@ -199,8 +267,10 @@ export function next(): void {
 export function previous(): void {
   const { index, queue } = get()
   endCrossfade()
-  if (audio.currentTime > 3 || index === 0) {
-    audio.currentTime = 0
+  if ((held ? held.at : audio.currentTime) > 3 || index === 0) {
+    if (held) held.at = 0
+    else audio.currentTime = 0
+    set({ position: 0 })
     return
   }
   void start(Math.max(0, Math.min(queue.length - 1, index - 1)))
@@ -208,8 +278,10 @@ export function previous(): void {
 
 export function seek(seconds: number): void {
   endCrossfade()
-  if (Number.isFinite(seconds)) audio.currentTime = Math.max(0, seconds)
-  set({ position: audio.currentTime })
+  if (!Number.isFinite(seconds)) return
+  if (held) held.at = Math.max(0, seconds)
+  else audio.currentTime = Math.max(0, seconds)
+  set({ position: held ? held.at : audio.currentTime })
 }
 
 export function jump(index: number): void {
@@ -284,7 +356,7 @@ function newDeck(): HTMLAudioElement {
     if (song && Number.isFinite(el.duration)) setDuration(song, Math.round(el.duration * 1000))
   })
   el.addEventListener('timeupdate', () => {
-    if (el !== audio) return
+    if (el !== audio || held?.el === el) return
     set({ position: el.currentTime })
     const song = currentSong()
     if (!counted && song && el.currentTime >= 30) {
@@ -453,6 +525,7 @@ function wakeWebAudio(): void {
 // really happening (the phone can pause or play the song while the app is in the background).
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return
+  releaseHold()
   if (!audio.paused) wakeWebAudio()
   showPlaying()
 })
@@ -589,7 +662,7 @@ setLockScreenButtons()
  * its button does the opposite of what you see.
  */
 function showPlaying(): void {
-  const playing = !!audio.src && !audio.paused
+  const playing = !!audio.src && !audio.paused && held?.el !== audio
   if (get().playing !== playing) set({ playing })
   if (!('mediaSession' in navigator)) return
   try {
