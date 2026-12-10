@@ -144,10 +144,43 @@ export function play(): void {
   if (!audio.src) return void start(get().index).then(() => resumeAt && ((audio.currentTime = resumeAt), (resumeAt = 0)))
   endCrossfade()
   wakeWebAudio()
-  void audio.play().catch(() => showPlaying())
+  const el = audio
+  const tries = ++resumeTries
+  void el.play().then(
+    () => {
+      // An iPhone can say yes and still not play (an Opus song paused on the lock screen, say).
+      setTimeout(() => tries === resumeTries && el === audio && !isPlaying(el) && reloadAndPlay(el), 1500)
+    },
+    () => reloadAndPlay(el)
+  )
+}
+
+let resumeTries = 0
+const isPlaying = (el: HTMLAudioElement): boolean => !el.paused && el.readyState >= 3
+
+/**
+ * The phone threw the song's sound away while it was paused (it can, for Opus songs on the lock
+ * screen), so pressing play did nothing. Load the same song again where it was, and play it.
+ */
+function reloadAndPlay(el: HTMLAudioElement): void {
+  if (el !== audio || !el.src) return showPlaying()
+  const at = el.currentTime
+  const src = el.src
+  el.addEventListener(
+    'loadedmetadata',
+    () => {
+      if (el !== audio) return
+      el.currentTime = at
+      void el.play().catch(() => showPlaying())
+    },
+    { once: true }
+  )
+  el.src = src
+  el.load()
 }
 
 export function pause(): void {
+  resumeTries++
   endCrossfade()
   audio.pause()
 }
