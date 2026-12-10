@@ -235,7 +235,7 @@ async function readSongTags(f: DriveFile & { path: string }): Promise<CachedTags
   else if (format === 'mp4') t = readMp4Tags(head)
   else if (format === 'ogg') {
     t = readOggTags(head)
-    t.durationMs = await readEnd(f.id, Math.min(65536, size || 65536))
+    t.durationMs = await (size ? readEnd(f.id, Math.min(65536, size), size) : Promise.reject(new Error('No size')))
       .then((tail) => oggDurationMs(tail, head) || undefined)
       .catch(() => undefined)
   }

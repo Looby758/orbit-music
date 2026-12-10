@@ -149,14 +149,37 @@ export async function scanFolder(rootId: string, onProgress?: (found: number) =>
 
 /** The first bytes of a file (for a song's details). */
 export async function readStart(id: string, bytes: number): Promise<Uint8Array> {
-  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=0-${bytes - 1}` }, cache: 'no-store' })
-  return new Uint8Array(await res.arrayBuffer())
+  return readRange(id, 0, bytes)
 }
 
-/** The last bytes of a file (an Opus song's length is at its end). */
-export async function readEnd(id: string, bytes: number): Promise<Uint8Array> {
-  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=-${bytes}` }, cache: 'no-store' })
-  return new Uint8Array(await res.arrayBuffer())
+/** The last bytes of a file (an Opus song's length is at its end). The file's size is needed. */
+export async function readEnd(id: string, bytes: number, size: number): Promise<Uint8Array> {
+  const from = Math.max(0, size - bytes)
+  return readRange(id, from, size - from)
+}
+
+/**
+ * Part of a file, asked for by exact byte numbers. If Google sends the whole file anyway, only the
+ * part that's needed is read and the rest isn't downloaded, so reading a song's details never
+ * fetches whole songs (which held up the song you pressed play on).
+ */
+async function readRange(id: string, from: number, bytes: number): Promise<Uint8Array> {
+  const stop = new AbortController()
+  const res = await call(`${API}/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: { Range: `bytes=${from}-${from + bytes - 1}` }, cache: 'no-store', signal: stop.signal })
+  if (res.status === 206 || !res.body) return new Uint8Array(await res.arrayBuffer())
+  // The whole file came: read up to the end of the part wanted, then stop.
+  const reader = res.body.getReader()
+  const end = from + bytes
+  const out = new Uint8Array(end)
+  let got = 0
+  while (got < end) {
+    const { done, value } = await reader.read()
+    if (done) break
+    out.set(value.subarray(0, end - got), got)
+    got += value.length
+  }
+  stop.abort()
+  return out.subarray(from, Math.min(got, end))
 }
 
 /** A whole file, with how far along it is (0 to 1). */
