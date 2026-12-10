@@ -61,7 +61,10 @@ function sound(song: Song, onProgress?: (done: number) => void): Promise<string>
       // A downloaded song always plays from this phone, signed in to Google or not.
       const saved = await downloadedBlob(song.id).catch(() => undefined)
       const blob = saved ?? (await download(song.id, onProgress))
-      return URL.createObjectURL(await playable(blob))
+      const ready = await playable(blob)
+      const url = URL.createObjectURL(ready.blob)
+      if (ready.kind) kinds.set(url, ready.kind)
+      return url
     })()
     url.catch(() => fetched.delete(key))
     fetched.set(key, url)
@@ -76,19 +79,31 @@ function sound(song: Song, onProgress?: (done: number) => void): Promise<string>
 }
 
 /** Whether this phone plays .opus files as they are (iPhones don't). */
-const playsOgg = (): boolean => !!new Audio().canPlayType('audio/ogg; codecs="opus"')
+const probe = new Audio()
+const playsOgg = (): boolean => !!probe.canPlayType('audio/ogg; codecs="opus"')
+/** Apple's own wrapper: only Safari (iPhones, iPads and Macs) plays it. */
+const playsCaf = (): boolean => !!probe.canPlayType('audio/x-caf')
+
+/** What an Opus song was played as, by its sound's address (to say so if it won't play). */
+const kinds = new Map<string, string>()
 
 /**
- * An .opus song on a phone that can't play it as it is: the same sound, moved into Apple's CAF
- * wrapper, which it can (see opusCaf.ts). Anything else is played as it is.
+ * An .opus song on an Apple phone: the same sound, moved into Apple's CAF wrapper (see
+ * opusCaf.ts). It's done whenever the phone plays CAF, because an iPhone can say it might play
+ * .opus files as they are and then refuse them. Anything else is played as it is.
  */
-async function playable(blob: Blob): Promise<Blob> {
+async function playable(blob: Blob): Promise<{ blob: Blob; kind?: string }> {
   const start = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
   const ogg = start[0] === 0x4f && start[1] === 0x67 && start[2] === 0x67 && start[3] === 0x53
-  if (!ogg || playsOgg()) return blob
+  if (!ogg) return { blob }
+  if (!playsCaf() && playsOgg()) return { blob, kind: 'Opus, played as it is' }
   const caf = oggOpusToCaf(new Uint8Array(await blob.arrayBuffer()))
-  return caf ? new Blob([caf as BlobPart], { type: 'audio/x-caf' }) : blob
+  if (!caf) return { blob, kind: 'Opus, couldn’t be repacked' }
+  return { blob: new Blob([caf as BlobPart], { type: 'audio/x-caf' }), kind: 'Opus, repacked as CAF' }
 }
+
+/** A problem playing a song, saying how an Opus song was played (so it can be put right). */
+const withKind = (message: string, url: string): string => (kinds.has(url) ? `${message} (${kinds.get(url)})` : message)
 
 function prefetchNext(): void {
   const { queue, index, repeat } = get()
@@ -123,7 +138,7 @@ async function start(index: number, autoplay = true): Promise<void> {
     set({ loading: null, playing: false })
     if ((err as Error)?.name === 'NotAllowedError') return
     report(err)
-    set({ error: err instanceof Error ? err.message : String(err) })
+    set({ error: withKind(err instanceof Error ? err.message : String(err), audio.src) })
   }
 }
 
@@ -400,7 +415,7 @@ function newDeck(): HTMLAudioElement {
     else set({ playing: false })
   })
   el.addEventListener('error', () => {
-    if (el === audio && el.src) set({ error: 'This song couldn’t be played (the phone may not play this kind of file).', playing: false })
+    if (el === audio && el.src) set({ error: withKind('This song couldn’t be played (the phone may not play this kind of file).', el.src), playing: false })
   })
   return el
 }
