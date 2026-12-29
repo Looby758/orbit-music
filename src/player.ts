@@ -6,7 +6,7 @@
 
 import { create } from 'zustand'
 import { artUrl, downloadedBlob, editMusic, report, setDuration, useLibrary } from './library'
-import { download } from './drive'
+import { download } from './storage'
 import * as db from './db'
 import type { Song } from './song'
 import { canFadeVolume, CROSSFADE_MAX, fadeLength, fadeVolumes, shouldCrossfade } from './crossfade'

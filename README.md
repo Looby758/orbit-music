@@ -1,15 +1,17 @@
 # Orbit Music
 
 The phone app for Orbit's music player: your own music, straight from your Google Drive music
-folder, with the same playlists, liked songs and play counts as Orbit on your computer.
+folder or your own computer (over Tailscale or home Wi-Fi), with the same playlists, liked songs and
+play counts as Orbit on your computer.
 
 It's a web app you add to your phone's home screen. It runs from GitHub Pages at
 `https://looby758.github.io/orbit-music/`.
 
 ## What it does
 
-- Signs in with Google and reads the music folder Orbit uses (MP3, M4A, FLAC, WAV, OGG, Opus),
-  including the folders inside it.
+- Connects either to **your own computer** (via the built-in zero-dependency companion server over
+  Tailscale or Wi-Fi — no Google sign-in or hourly reconnects) or to **Google Drive**, reading the
+  music folder Orbit uses (MP3, M4A, FLAC, WAV, OGG, Opus) including the folders inside it.
 - Shows songs, albums, artists, playlists, Liked songs, Recently added and Most played, with the
   covers and details saved inside the MP3 files.
 - Plays with the lock screen and headphone controls, shuffle, repeat and Up next.
@@ -28,6 +30,35 @@ It's a web app you add to your phone's home screen. It runs from GitHub Pages at
 
 ## Setting it up (once)
 
+### Option A: My own server (Tailscale or home Wi-Fi — no Google sign-in)
+
+Great if you sync your Orbit music folder to an always-on PC/Mac/Linux box (for example with
+Syncthing) and want instant streaming with no hourly Google reconnects. Requires Node.js 18+ (zero
+extra packages to install).
+
+1. On the computer that holds your music folder, run the companion server:
+   ```
+   node server/orbit-music-server.mjs "/path/to/your/music"
+   ```
+   Optional flags: `--port 4875`, `--token <passkey>`, `--name "My Music"`.
+2. If you open Orbit Music on GitHub Pages (`https://…`), browsers require your server address to
+   use `https://` as well. With [Tailscale](https://tailscale.com) installed on that computer and
+   your phone, run this once on the computer to get automatic private HTTPS:
+   ```
+   tailscale serve --bg 4875
+   ```
+   Tailscale prints your private `https://<computer>.<tailnet>.ts.net` address.
+3. Open Orbit Music on your phone, tap **My own server**, paste that address (and optional passkey)
+   and tap **Connect**.
+4. Add it to the home screen: Safari → Share → **Add to Home Screen** (Android Chrome: ⋮ → **Add to
+   Home screen**).
+
+*(Alternatively, if you run `npm run build` on the server computer, the companion server also serves
+the built Orbit Music web app itself at `http://<computer>:4875` so you can open it directly without
+GitHub Pages.)*
+
+### Option B: Google Drive
+
 1. **Turn on GitHub Pages** for this repository: Settings → Pages → Source: **GitHub Actions**.
    Every push to `main` then publishes the app.
 2. **Make a Google client ID** in the same Google Cloud project as Orbit's Google sign-in:
@@ -36,7 +67,8 @@ It's a web app you add to your phone's home screen. It runs from GitHub Pages at
    - Authorised redirect URIs: `https://looby758.github.io/orbit-music/`
    - If the project is in testing, add your Google account under OAuth consent screen → Audience →
      Test users.
-3. Open the app on your phone, paste the client ID, sign in and choose your music folder.
+3. Open the app on your phone, tap **Google Drive**, paste the client ID, sign in and choose your
+   music folder.
 4. Add it to the home screen: Safari → Share → **Add to Home Screen** (Android Chrome: ⋮ → **Add to
    Home screen**).
 

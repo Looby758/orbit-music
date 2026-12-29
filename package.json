@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "server": "node server/orbit-music-server.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
