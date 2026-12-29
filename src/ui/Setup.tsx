@@ -1,34 +1,185 @@
 import { useEffect, useState } from 'react'
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Folder as FolderIcon, HardDrive, LogOut, RefreshCw, Search, Trash2 } from 'lucide-react'
-import { chooseFolder, forgetFolder, refreshLibrary, report, setKeepAll, useLibrary, type Folder } from '../library'
+import { Check, ChevronLeft, ChevronRight, Cloud, Copy, ExternalLink, Folder as FolderIcon, HardDrive, LogOut, RefreshCw, Search, Server, Trash2 } from 'lucide-react'
+import { chooseFolder, connectServer, forgetFolder, refreshLibrary, report, setKeepAll, updateServer, useLibrary, type Folder } from '../library'
 import { fileInfo, findFolders, folderIdFromLink, FOLDER, foldersIn, type DriveFile } from '../drive'
 import { looksLikeSecret, returnAddress, saveClientId, saveClientSecret, savedClientId, savedClientSecret, signIn, signOut, staysSignedIn } from '../google'
+import { isMixedContent, normalizeServerUrl, savedServerToken, testServer } from '../server'
 import { back } from '../nav'
 import * as db from '../db'
 import { volumeWorks, setCrossfade, usePlayer } from '../player'
 import { CROSSFADE_MAX } from '../crossfade'
 import { Equaliser } from './Equaliser'
 
-/** First time: your Google client ID, then signing in, then your music folder. */
+/** First time: choose Google Drive or your own personal server (Tailscale / home computer). */
 export function Setup() {
   const signedIn = useLibrary((s) => s.signedIn)
   const folder = useLibrary((s) => s.folder)
   const error = useLibrary((s) => s.error)
   const [clientId, setClientId] = useState<string | null>(null)
+  const [mode, setMode] = useState<'pick' | 'drive' | 'server' | null>(null)
   useEffect(() => {
-    void savedClientId().then(setClientId)
-  }, [])
-  if (clientId === null) return null
+    void savedClientId().then((id) => {
+      setClientId(id)
+      // Returning from Google sign-in or with a saved client ID: continue straight into Drive setup.
+      setMode(id || signedIn ? 'drive' : 'pick')
+    })
+  }, [signedIn])
+  if (clientId === null || mode === null) return null
   return (
     <div className="page setup">
       <header className="setup-head">
         <img src="./icon.svg" alt="" width={64} height={64} />
         <h1>Orbit Music</h1>
-        <p className="faint">Your own music, from your Google Drive.</p>
+        <p className="faint">Your own music, from Google Drive or your own computer.</p>
       </header>
       {error && <p className="error">{error}</p>}
-      {!clientId ? <ClientIdStep onSaved={setClientId} /> : !signedIn ? <SignInStep clientId={clientId} onChange={() => setClientId('')} /> : !folder ? <FolderPicker /> : null}
+      {mode === 'pick' ? (
+        <SourceStep onPick={setMode} />
+      ) : mode === 'server' ? (
+        <ServerStep onBack={() => setMode('pick')} />
+      ) : !clientId ? (
+        <ClientIdStep onSaved={setClientId} onBack={() => setMode('pick')} />
+      ) : !signedIn ? (
+        <SignInStep clientId={clientId} onChange={() => setClientId('')} />
+      ) : !folder ? (
+        <FolderPicker />
+      ) : null}
     </div>
+  )
+}
+
+function SourceStep({ onPick }: { onPick: (mode: 'drive' | 'server') => void }) {
+  return (
+    <section className="card-box">
+      <h2>Where is your music?</h2>
+      <p>Pick how Orbit Music should reach your music folder. Both keep your likes, playlists and play counts in step with Orbit on your computer.</p>
+      <div className="source-choices">
+        <button className="source-choice" onClick={() => onPick('server')} data-source-server>
+          <span className="tile-icon">
+            <Server size={22} />
+          </span>
+          <span className="song-text">
+            <strong>My own server</strong>
+            <span>Stream straight from your PC over Tailscale or Wi-Fi. No Google sign-in or hourly reconnects.</span>
+          </span>
+          <ChevronRight size={18} className="faint" />
+        </button>
+        <button className="source-choice" onClick={() => onPick('drive')} data-source-drive>
+          <span className="tile-icon">
+            <Cloud size={22} />
+          </span>
+          <span className="song-text">
+            <strong>Google Drive</strong>
+            <span>Read your music folder straight from your Google Drive account.</span>
+          </span>
+          <ChevronRight size={18} className="faint" />
+        </button>
+      </div>
+    </section>
+  )
+}
+
+function ServerStep({ onBack }: { onBack: () => void }) {
+  const [url, setUrl] = useState('')
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [sameOriginReady, setSameOriginReady] = useState(false)
+  const normalized = normalizeServerUrl(url)
+  const mixed = normalized ? isMixedContent(normalized) : false
+
+  // If the app is being served straight from the user's own companion server, offer one-tap connect.
+  useEffect(() => {
+    if (location.hostname.endsWith('github.io')) return
+    let live = true
+    void fetch('./api/info', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { ok?: boolean } | null) => {
+        if (live && body?.ok) {
+          setSameOriginReady(true)
+          setUrl((prev) => prev || location.origin)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [])
+
+  const submit = async (targetUrl = url, targetToken = token): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    try {
+      const info = await testServer(targetUrl, targetToken)
+      await connectServer(info.url, targetToken, info.name)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="card-box">
+      <h2>Connect to your server</h2>
+      <p>Run the companion server on the computer that holds your music folder (Windows, Mac or Linux — works great with Syncthing and Tailscale):</p>
+      <ol className="steps">
+        <li>
+          Start the server pointed at your music folder:
+          <CopyText text='node server/orbit-music-server.mjs "/path/to/your/music"' />
+        </li>
+        <li>
+          If you open Orbit Music on an <strong>https://</strong> page (like GitHub Pages) over Tailscale, turn on Tailscale HTTPS once on that computer:
+          <CopyText text="tailscale serve --bg 4875" />
+        </li>
+        <li>Paste your server’s address below:</li>
+      </ol>
+      {sameOriginReady && (
+        <button className="btn primary wide" disabled={busy} onClick={() => void submit(location.origin, token)} data-server-same-origin>
+          Use this server ({location.host})
+        </button>
+      )}
+      <form
+        className="server-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!normalized || busy) return
+          void submit()
+        }}
+      >
+        <input
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://my-computer.tail1234.ts.net"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          data-server-url
+        />
+        <input
+          type="password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder="Passkey (optional, only if you set --token)"
+          autoComplete="off"
+          data-server-token
+        />
+        {mixed && (
+          <p className="faint small">
+            Heads up: because this page is on <code>https://</code>, browsers block plain <code>http://</code> addresses. Run <code>tailscale serve --bg 4875</code> on your computer and use the <code>https://…ts.net</code> address instead.
+          </p>
+        )}
+        {error && <p className="error">{error}</p>}
+        <button className="btn primary wide" disabled={!normalized || busy} data-server-connect>
+          {busy ? 'Connecting…' : 'Connect'}
+        </button>
+      </form>
+      <p className="faint small">
+        <button className="link-btn" onClick={onBack}>
+          ← Back to options
+        </button>
+      </p>
+    </section>
   )
 }
 
@@ -48,7 +199,7 @@ function CopyText({ text }: { text: string }) {
   )
 }
 
-function ClientIdStep({ onSaved }: { onSaved: (id: string) => void }) {
+function ClientIdStep({ onSaved, onBack }: { onSaved: (id: string) => void; onBack: () => void }) {
   const [value, setValue] = useState('')
   const ok = /^[\w-]+\.apps\.googleusercontent\.com$/.test(value.trim())
   return (
@@ -93,6 +244,11 @@ function ClientIdStep({ onSaved }: { onSaved: (id: string) => void }) {
       </form>
       <p className="faint small">
         If Google says the app isn’t verified, that’s expected for your own project: in Google Cloud, under <strong>OAuth consent screen → Audience</strong>, add your Google account as a test user.
+      </p>
+      <p className="faint small">
+        <button className="link-btn" onClick={onBack}>
+          ← Back to options
+        </button>
       </p>
     </section>
   )
@@ -221,6 +377,8 @@ export function FolderPicker({ onDone }: { onDone?: () => void }) {
 }
 
 export function SettingsPage() {
+  const source = useLibrary((s) => s.source)
+  const serverUrl = useLibrary((s) => s.serverUrl)
   const folder = useLibrary((s) => s.folder)
   const email = useLibrary((s) => s.email)
   const songs = useLibrary((s) => s.songs.length)
@@ -235,7 +393,7 @@ export function SettingsPage() {
   useEffect(() => {
     void navigator.storage?.estimate?.().then((e) => e.usage && setUsage(`${(e.usage / 1024 / 1024).toFixed(0)} MB`))
   }, [downloaded])
-  if (choosing) return <div className="page"><FolderPicker onDone={() => setChoosing(false)} /></div>
+  if (choosing && source === 'drive') return <div className="page"><FolderPicker onDone={() => setChoosing(false)} /></div>
   return (
     <div className="page">
       <header className="top-bar">
@@ -247,17 +405,23 @@ export function SettingsPage() {
       <section className="card-box">
         <h2>Music folder</h2>
         <p>
-          <FolderIcon size={14} /> {folder?.name ?? 'None'} · {songs} songs
+          {source === 'server' ? <Server size={14} /> : <FolderIcon size={14} />} {folder?.name ?? 'None'} · {songs} songs
         </p>
         <div className="buttons">
           <button className="btn" onClick={() => void refreshLibrary()}>
             <RefreshCw size={16} /> Check for new songs
           </button>
-          <button className="btn" onClick={() => setChoosing(true)}>
-            Change folder
-          </button>
+          {source === 'drive' && (
+            <button className="btn" onClick={() => setChoosing(true)}>
+              Change folder
+            </button>
+          )}
         </div>
-        {pending > 0 && <p className="faint small">{pending} {pending === 1 ? 'change waits' : 'changes wait'} to be saved to Drive (next time you’re online).</p>}
+        {pending > 0 && (
+          <p className="faint small">
+            {pending} {pending === 1 ? 'change waits' : 'changes wait'} to be saved to {source === 'server' ? 'your server' : 'Drive'} (next time you’re online).
+          </p>
+        )}
       </section>
       <section className="card-box" data-crossfade-setting>
         <h2>Playing</h2>
@@ -302,7 +466,7 @@ export function SettingsPage() {
           className="btn danger"
           disabled={!downloaded}
           onClick={() => {
-            if (!confirm('Remove every downloaded song from this phone? They stay in your Drive.')) return
+            if (!confirm(`Remove every downloaded song from this phone? They stay ${source === 'server' ? 'on your server' : 'in your Drive'}.`)) return
             void setKeepAll(false)
               .then(() => db.clear('songs'))
               .then(() => useLibrary.setState({ downloaded: new Set() }))
@@ -311,36 +475,109 @@ export function SettingsPage() {
           <Trash2 size={16} /> Remove all downloads
         </button>
       </section>
-      <section className="card-box">
-        <h2>Google account</h2>
-        <p>{email || 'Signed in'}</p>
-        <StaySignedIn />
-        <button
-          className="btn"
-          onClick={() => {
-            if (!confirm('Sign out? Downloaded songs stay on this phone until you remove them.')) return
-            void signOut().then(() => useLibrary.setState({ signedIn: false, needsSignIn: false }))
-          }}
-        >
-          <LogOut size={16} /> Sign out
-        </button>
-        <button
-          className="btn danger"
-          onClick={() => {
-            if (!confirm('Start again? This forgets your folder, downloads and Google client ID on this phone (nothing in Drive changes).')) return
-            void (async () => {
-              await forgetFolder()
-              await signOut()
-              await saveClientId('')
-              location.reload()
-            })()
-          }}
-        >
-          Start again
-        </button>
-      </section>
+      {source === 'server' ? (
+        <ServerSettingsCard serverUrl={serverUrl} />
+      ) : (
+        <section className="card-box">
+          <h2>Google account</h2>
+          <p>{email || 'Signed in'}</p>
+          <StaySignedIn />
+          <button
+            className="btn"
+            onClick={() => {
+              if (!confirm('Sign out? Downloaded songs stay on this phone until you remove them.')) return
+              void signOut().then(() => useLibrary.setState({ signedIn: false, needsSignIn: false }))
+            }}
+          >
+            <LogOut size={16} /> Sign out
+          </button>
+          <button
+            className="btn danger"
+            onClick={() => {
+              if (!confirm('Start again? This forgets your folder, downloads and Google client ID on this phone (nothing in Drive changes).')) return
+              void (async () => {
+                await forgetFolder()
+                await signOut()
+                await saveClientId('')
+                location.reload()
+              })()
+            }}
+          >
+            Start again
+          </button>
+        </section>
+      )}
       <p className="faint small center">Orbit Music · your playlists, likes and plays are shared with Orbit on your computer through orbit-music.json.</p>
     </div>
+  )
+}
+
+function ServerSettingsCard({ serverUrl }: { serverUrl: string }) {
+  const [editing, setEditing] = useState(false)
+  const [url, setUrl] = useState(serverUrl)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const normalized = normalizeServerUrl(url)
+
+  useEffect(() => {
+    setUrl(serverUrl)
+  }, [serverUrl])
+
+  useEffect(() => {
+    if (editing) void savedServerToken().then(setToken)
+  }, [editing])
+
+  return (
+    <section className="card-box" data-server-settings>
+      <h2>Personal server</h2>
+      <p>
+        <code>{serverUrl}</code>
+      </p>
+      {editing ? (
+        <form
+          className="server-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!normalized || busy) return
+            setBusy(true)
+            setError(null)
+            void testServer(url, token)
+              .then((info) => updateServer(info.url, token, info.name))
+              .then(() => setEditing(false))
+              .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+              .finally(() => setBusy(false))
+          }}
+        >
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://my-computer.tail1234.ts.net" spellCheck={false} autoCapitalize="off" />
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Passkey (optional)" autoComplete="off" />
+          {error && <p className="error">{error}</p>}
+          <div className="buttons">
+            <button className="btn primary" disabled={!normalized || busy}>
+              {busy ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" className="btn" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="buttons">
+          <button className="btn" onClick={() => setEditing(true)}>
+            Change server
+          </button>
+          <button
+            className="btn danger"
+            onClick={() => {
+              if (!confirm('Start again? This forgets your server address and downloads on this phone (nothing on your server changes).')) return
+              void forgetFolder().then(() => location.reload())
+            }}
+          >
+            Start again
+          </button>
+        </div>
+      )}
+    </section>
   )
 }
 

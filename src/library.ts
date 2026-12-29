@@ -1,13 +1,16 @@
 /**
- * Your library on this phone: the songs in your Drive music folder (with their details and covers),
- * and orbit-music.json (playlists, likes, play counts), shared with Orbit on your computer.
+ * Your library on this phone: the songs in your music folder (from Google Drive or your own
+ * personal server), with their details and covers, and orbit-music.json (playlists, likes, play
+ * counts), shared with Orbit on your computer.
  * The last list read is kept on the phone, so the app opens straight away and works offline.
  */
 
 import { create } from 'zustand'
 import * as db from './db'
-import { createJson, download, DriveError, readEnd, readJson, readStart, scanFolder, whoAmI, writeJson, type DriveFile } from './drive'
-import { canUseDrive, restoreToken, SignInNeeded } from './google'
+import { whoAmI, type DriveFile } from './drive'
+import { restoreToken, SignInNeeded } from './google'
+import { saveServerConfig, setServerCache } from './server'
+import { canUseSource, createJson, download, isNotFoundError, readEnd, readJson, readStart, scanFolder, setActiveSource, writeJson, type MusicSource } from './storage'
 import { bytesNeeded, readTags, type SongTags } from './id3'
 import { mp4BytesNeeded, oggBytesNeeded, oggDurationMs, readMp4Tags, readOggTags, tagFormat } from './tags'
 import { applyMusicEdit, emptyMusicData, normalizeMusicData, type MusicData, type MusicEdit } from './musicLibrary'
@@ -43,6 +46,10 @@ const cacheStillGood = (cached: CachedTags, f: DriveFile & { path: string }): bo
 
 interface LibraryState {
   ready: boolean
+  /** Where the music folder lives: Google Drive or a personal server. */
+  source: MusicSource
+  /** Personal server address (when source === 'server'). */
+  serverUrl: string
   signedIn: boolean
   /** The key to Drive ran out and couldn't be renewed quietly: a tap on Reconnect gets a new one. */
   needsSignIn: boolean
@@ -68,6 +75,8 @@ interface LibraryState {
 
 export const useLibrary = create<LibraryState>(() => ({
   ready: false,
+  source: 'drive',
+  serverUrl: '',
   signedIn: false,
   needsSignIn: false,
   email: '',
@@ -95,7 +104,10 @@ export function report(err: unknown): void {
 }
 
 export async function startLibrary(): Promise<void> {
-  const [auth, folder, songs, data, dataFile, email, downloaded, pending, keepAll] = await Promise.all([
+  const [savedSource, serverUrl, serverToken, auth, folder, songs, data, dataFile, email, downloaded, pending, keepAll] = await Promise.all([
+    db.get<MusicSource>('kv', 'source'),
+    db.get<string>('kv', 'serverUrl'),
+    db.get<string>('kv', 'serverToken'),
     restoreToken(),
     db.get<Folder>('kv', 'folder'),
     db.get<Song[]>('kv', 'songs'),
@@ -106,14 +118,20 @@ export async function startLibrary(): Promise<void> {
     db.get<MusicEdit[]>('kv', 'pending'),
     db.get<boolean>('kv', 'keepAll')
   ])
+  const source: MusicSource = savedSource === 'server' && serverUrl ? 'server' : 'drive'
+  setActiveSource(source)
+  setServerCache(serverUrl ?? '', serverToken ?? '')
+  const signedIn = source === 'server' ? !!serverUrl : auth.signedIn
   // The key ran out while the app was closed: the app still opens straight away (downloads play), and
   // the Reconnect bar gets a new key with one tap. It never leaves for Google's page by itself: on a
   // phone's home screen that trip could get stuck on a blank white page and the app never opened.
   set({
     ready: true,
-    signedIn: auth.signedIn,
-    needsSignIn: !auth.signedIn && !!folder,
-    error: auth.error ?? null,
+    source,
+    serverUrl: serverUrl ?? '',
+    signedIn,
+    needsSignIn: source === 'drive' && !auth.signedIn && !!folder,
+    error: source === 'drive' ? (auth.error ?? null) : null,
     folder: folder ?? null,
     songs: songs ?? [],
     data: data ? normalizeMusicData(data) : emptyMusicData(),
@@ -123,8 +141,8 @@ export async function startLibrary(): Promise<void> {
     pending: pending ?? [],
     keepAll: !!keepAll
   })
-  if (auth.signedIn) {
-    if (!email)
+  if (signedIn) {
+    if (source === 'drive' && !email)
       void whoAmI()
         .then((me) => {
           if (!me.email) return
@@ -137,18 +155,40 @@ export async function startLibrary(): Promise<void> {
   }
   window.addEventListener('online', () => {
     void sendPending()
-    if (canUseDrive()) void resumeDownloads()
+    if (canUseSource()) void resumeDownloads()
   })
   // Back to the app after a while: pick up changes made on the computer.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && canUseDrive() && useLibrary.getState().folder && Date.now() - lastRead > 5 * 60_000) void refreshLibrary()
+    if (document.visibilityState === 'visible' && canUseSource() && useLibrary.getState().folder && Date.now() - lastRead > 5 * 60_000) void refreshLibrary()
   })
 }
 
 export async function chooseFolder(folder: Folder): Promise<void> {
-  await db.put('kv', 'folder', folder)
+  setActiveSource('drive')
+  await Promise.all([db.put('kv', 'source', 'drive'), db.put('kv', 'folder', folder)])
   await Promise.all([db.del('kv', 'songs'), db.del('kv', 'data'), db.del('kv', 'dataFile')])
-  set({ folder, songs: [], data: emptyMusicData(), dataFile: null, error: null })
+  set({ source: 'drive', folder, songs: [], data: emptyMusicData(), dataFile: null, error: null })
+  await refreshLibrary()
+}
+
+/** Connects Orbit Music to a personal server (over Tailscale or home Wi-Fi). */
+export async function connectServer(url: string, token: string, name: string): Promise<void> {
+  const folder: Folder = { id: 'server', name }
+  setActiveSource('server')
+  await saveServerConfig(url, token)
+  await Promise.all([db.put('kv', 'source', 'server'), db.put('kv', 'folder', folder)])
+  await Promise.all([db.del('kv', 'songs'), db.del('kv', 'data'), db.del('kv', 'dataFile')])
+  set({ source: 'server', serverUrl: url, signedIn: true, needsSignIn: false, folder, songs: [], data: emptyMusicData(), dataFile: null, error: null })
+  await refreshLibrary()
+}
+
+/** Updates the personal server address or passkey without throwing away downloads. */
+export async function updateServer(url: string, token: string, name: string): Promise<void> {
+  const folder: Folder = { id: 'server', name }
+  setActiveSource('server')
+  await saveServerConfig(url, token)
+  await Promise.all([db.put('kv', 'source', 'server'), db.put('kv', 'folder', folder)])
+  set({ source: 'server', serverUrl: url, signedIn: true, needsSignIn: false, folder, error: null })
   await refreshLibrary()
 }
 
@@ -307,7 +347,7 @@ export function editMusic(edit: MusicEdit): void {
 function sendPending(): Promise<void> {
   sending = sending.then(async () => {
     const { pending, folder, dataFile } = useLibrary.getState()
-    if (!pending.length || !folder || !canUseDrive() || !navigator.onLine) return
+    if (!pending.length || !folder || !canUseSource() || !navigator.onLine) return
     try {
       const latest = dataFile ? normalizeMusicData(await readJson(dataFile.id)) : emptyMusicData()
       const data = pending.reduce(applyMusicEdit, latest)
@@ -317,7 +357,7 @@ function sendPending(): Promise<void> {
       set({ dataFile: { ...dataFile, ...file }, pending: left, data: left.reduce(applyMusicEdit, data) })
       await Promise.all([db.put('kv', 'pending', left), db.put('kv', 'dataFile', { ...dataFile, ...file }), db.put('kv', 'data', useLibrary.getState().data)])
     } catch (err) {
-      if (err instanceof DriveError && err.status === 404 && dataFile) {
+      if (isNotFoundError(err) && dataFile) {
         // orbit-music.json was deleted: make it again.
         set({ dataFile: null })
         await db.del('kv', 'dataFile')
@@ -534,10 +574,12 @@ export function cancelDownloads(): void {
 
 export const downloadedBlob = (id: string): Promise<Blob | undefined> => db.get<Blob>('songs', id)
 
-/** Leaves the folder: forgets the song list (downloads too). */
+/** Leaves the folder: forgets the song list (downloads and server config too). */
 export async function forgetFolder(): Promise<void> {
-  await Promise.all(['folder', 'songs', 'data', 'dataFile', 'pending', 'downloadsLeft', 'downloadVersions'].map((k) => db.del('kv', k)))
+  setActiveSource('drive')
+  setServerCache('', '')
+  await Promise.all(['source', 'serverUrl', 'serverToken', 'folder', 'songs', 'data', 'dataFile', 'pending', 'downloadsLeft', 'downloadVersions'].map((k) => db.del('kv', k)))
   versions = null
   await db.clear('songs')
-  set({ folder: null, songs: [], data: emptyMusicData(), dataFile: null, pending: [], downloaded: new Set(), downloading: {} })
+  set({ source: 'drive', serverUrl: '', folder: null, songs: [], data: emptyMusicData(), dataFile: null, pending: [], downloaded: new Set(), downloading: {} })
 }
